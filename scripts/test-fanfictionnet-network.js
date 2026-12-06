@@ -1380,3 +1380,177 @@ test('checkLibraryUpdates remembers seenDates for excluded-category stories when
   assert.deepEqual(Array.from(p4), []);
   assert.equal(requests.length, 1);
 });
+
+test('searchNovels includes all ratings by default, maps filters to FFN search params, and stops cleanly past the last page', async () => {
+  const requests = [];
+  const { plugin } = harness(async url => {
+    requests.push(url);
+    if (url.includes('/book/Harry-Potter/')) {
+      return new Response(
+        '<script>var cid1: 224;</script><div class="z-list"><a class="stitle" href="/s/1/1/">HP</a></div>',
+      );
+    }
+    if (url.includes('ppage=1')) {
+      return new Response(
+        '<div id="content_wrapper_inner">' +
+          '<div class="z-list"><a class="stitle" href="/s/101/1/Hit-One">Hit One</a> by <a href="/u/42/WriterOne/">WriterOne</a></div>' +
+          '<center><a href="/search/?keywords=time&ready=1&type=story&ppage=1">1</a></center>' +
+          '</div>',
+      );
+    }
+    throw new Error(`Unexpected page fetch: ${url}`);
+  });
+
+  // Unfiltered default search sends censorid=10 (All ratings) and omits categoryid/sort.
+  const page1 = await plugin.searchNovels('time', 1);
+  assert.deepEqual(
+    Array.from(page1, n => n.path),
+    ['s/101/'],
+  );
+  assert.match(requests[0], /censorid=10\b/);
+  assert.doesNotMatch(requests[0], /categoryid=/);
+  assert.doesNotMatch(requests[0], /sort=/);
+
+  // Page 2 stops without another HTTP request because page 1 had no higher ppage link.
+  const page2 = await plugin.searchNovels('time', 2);
+  assert.deepEqual(Array.from(page2), []);
+  assert.equal(requests.length, 1);
+
+  // Filtered search maps sort, rating, genre, language, status, words, date, match, crossover, and fandom categoryid.
+  requests.length = 0;
+  const filters = structuredClone(plugin.filters);
+  filters.sort.value = '4'; // Favorites -> favs
+  filters.rating.value = '4'; // M -> censorid=4
+  filters.genre1.value = '6'; // Adventure -> genreid1=6
+  filters.language.value = '1'; // English -> languageid=1
+  filters.status.value = '2'; // Complete -> statusid=2
+  filters.length.value = '40'; // >40K -> words=7
+  filters.timeRange.value = '13'; // Published within 1 month -> date=3
+  filters.searchMatch.value = 'title';
+  filters.crossover.value = 'any';
+  filters.findFandom.value = 'Harry Potter';
+
+  const filtered = await plugin.searchNovels('time', 1, { filters });
+  assert.deepEqual(
+    Array.from(filtered, n => n.path),
+    ['s/101/'],
+  );
+  const searchUrl = requests.find(u => u.includes('/search/?'));
+  assert.ok(searchUrl);
+  assert.match(searchUrl, /censorid=4\b/);
+  assert.match(searchUrl, /sort=favs\b/);
+  assert.match(searchUrl, /genreid1=6\b/);
+  assert.match(searchUrl, /languageid=1\b/);
+  assert.match(searchUrl, /statusid=2\b/);
+  assert.match(searchUrl, /words=7\b/);
+  assert.match(searchUrl, /date=3\b/);
+  assert.match(searchUrl, /match=title\b/);
+  assert.match(searchUrl, /formatid=2\b/);
+  assert.match(searchUrl, /categoryid=224\b/);
+});
+
+test('author search resolves cached and novel-hinted authors, excludes favorites, and supports client-side filtering & pagination', async () => {
+  const requests = [];
+  const makeAuthorProfile = () => {
+    const stories = [];
+    for (let i = 1; i <= 27; i += 1) {
+      const rating = i % 2 === 0 ? 'M' : 'T';
+      const complete = i <= 5 ? ' - Complete' : '';
+      const words = i * 5000;
+      const favs = i * 10;
+      stories.push(
+        `<div class="z-list mystories" data-storyid="${2000 + i}" data-wordcount="${words}" data-dateupdate="${1700000000 + i * 100}" data-statusid="${i <= 5 ? 2 : 1}">` +
+          `<a class="stitle" href="/s/${2000 + i}/1/Work-${i}">Work ${i}</a>` +
+          `<div class="z-padtop2 xgray">Harry Potter - Rated: ${rating} - English - Adventure - Chapters: 5 - Words: ${words.toLocaleString()} - Reviews: ${i} - Favs: ${favs} - Follows: ${i * 2}${complete}</div>` +
+          `</div>`,
+      );
+    }
+    const favorite =
+      '<div id="fs_inside">' +
+      '<div class="z-list favstories"><a class="stitle" href="/s/99999/1/Not-By-Author">Not By Author</a></div>' +
+      '</div>';
+    return (
+      '<div id="content_wrapper_inner">' +
+      '<span style="font-weight:bold">Author</span>' +
+      `<div id="st_inside">${stories.join('')}</div>` +
+      favorite +
+      '</div>'
+    );
+  };
+
+  const { plugin } = harness(async url => {
+    requests.push(url);
+    if (url.includes('/s/555/1/')) return new Response(storyHtml(555));
+    if (url.includes('/u/42/')) return new Response(makeAuthorProfile());
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  // Cold migrated story: novelPath resolves exact author /u/42/ via s/555/1/, then loads /u/42/.
+  const page1 = await plugin.searchNovels('author:Author', 1, {
+    novelPath: 's/555/',
+  });
+  assert.equal(page1.length, 25);
+  assert.ok(!page1.some(n => n.path === 's/99999/'), 'must exclude author favorites');
+  assert.equal(requests.length, 2);
+
+  // Page 2 and Page 3 paginate from cache with zero additional HTTP requests.
+  const page2 = await plugin.searchNovels('author:Author', 2, {
+    novelPath: 's/555/',
+  });
+  assert.equal(page2.length, 2);
+  const page3 = await plugin.searchNovels('author:Author', 3, {
+    novelPath: 's/555/',
+  });
+  assert.deepEqual(Array.from(page3), []);
+  assert.equal(requests.length, 2);
+
+  // Client-side filter + sort on author stories: Complete + Rated M + sort by Favorites.
+  const filters = structuredClone(plugin.filters);
+  filters.status.value = '2'; // Complete (i = 1..5)
+  filters.rating.value = '4'; // M (i = 2, 4)
+  filters.sort.value = '4'; // Favs desc -> 4 before 2
+  const filtered = await plugin.searchNovels('author:Author', 1, { filters });
+  assert.deepEqual(
+    Array.from(filtered, n => n.path),
+    ['s/2004/', 's/2002/'],
+  );
+  assert.equal(requests.length, 2);
+});
+
+test('author search falls back to writer search ignoring navbar links and parses mobile author profiles', async () => {
+  const requests = [];
+  const { plugin } = harness(async url => {
+    requests.push(url);
+    if (url.includes('type=writer')) {
+      return new Response(
+        '<div id="top"><a href="/u/1/MyLoggedInAccount/">MyLoggedInAccount</a></div>' +
+          '<div id="content_wrapper_inner">' +
+          '<div class="z-list"><a href="/u/700/PenNameTwo/">PenNameTwo</a></div>' +
+          '<div class="z-list"><a href="/u/777/PenName/">PenName</a></div>' +
+          '</div>',
+      );
+    }
+    if (url.includes('/u/777/')) {
+      return new Response(
+        '<div id="content">' +
+          '<div class="tcat">My Stories (2)</div>' +
+          '<div class="bs"><a href="/s/801/1/Mobile-One">Mobile One</a></div>' +
+          '<div class="bs"><a href="/s/802/1/Mobile-Two">Mobile Two</a></div>' +
+          '<div class="tcat">Favorite Stories (1)</div>' +
+          '<div class="bs"><a href="/s/899/1/Fav-Story">Fav Story</a></div>' +
+          '</div>',
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const filters = structuredClone(plugin.filters);
+  filters.searchMatch.value = 'writer';
+  const works = await plugin.searchNovels('PenName', 1, { filters });
+  assert.deepEqual(
+    Array.from(works, n => n.path),
+    ['s/801/', 's/802/'],
+  );
+  assert.ok(requests.some(u => u.includes('type=writer')));
+  assert.ok(requests.some(u => u.includes('/u/777/')));
+});

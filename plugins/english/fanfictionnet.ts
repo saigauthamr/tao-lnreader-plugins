@@ -1,6 +1,6 @@
 import * as fetchLib from '@libs/fetch';
 import { Plugin } from '@/types/plugin';
-import { Filters, FilterTypes } from '@libs/filterInputs';
+import { FilterToValues, Filters, FilterTypes } from '@libs/filterInputs';
 import { load as loadCheerio, CheerioAPI } from 'cheerio';
 import { defaultCover } from '@libs/defaultCover';
 import { NovelStatus } from '@libs/novelStatus';
@@ -58,6 +58,100 @@ const GENRE_OPTIONS = [
   { label: 'Tragedy', value: '16' },
   { label: 'Western', value: '17' },
 ];
+
+const GENRE_ID_TO_NAME: Record<string, string> = Object.fromEntries(
+  GENRE_OPTIONS.map(option => [option.value, option.label]),
+);
+
+const LANGUAGE_OPTIONS = [
+  { label: 'Afrikaans', value: '45' },
+  { label: 'Bahasa Indonesia', value: '32' },
+  { label: 'Bahasa Melayu', value: '42' },
+  { label: 'Català', value: '34' },
+  { label: 'Dansk', value: '19' },
+  { label: 'Deutsch', value: '4' },
+  { label: 'Eesti', value: '41' },
+  { label: 'English', value: '1' },
+  { label: 'Español', value: '2' },
+  { label: 'Esperanto', value: '22' },
+  { label: 'Filipino', value: '21' },
+  { label: 'Français', value: '3' },
+  { label: 'Hrvatski jezik', value: '33' },
+  { label: 'Italiano', value: '11' },
+  { label: 'Język polski', value: '13' },
+  { label: 'LINGUA LATINA', value: '35' },
+  { label: 'Magyar', value: '14' },
+  { label: 'Nederlands', value: '7' },
+  { label: 'Norsk', value: '18' },
+  { label: 'Português', value: '8' },
+  { label: 'Română', value: '27' },
+  { label: 'Shqip', value: '28' },
+  { label: 'Slovenčina', value: '43' },
+  { label: 'Suomi', value: '20' },
+  { label: 'Svenska', value: '17' },
+  { label: 'Tiếng Việt', value: '37' },
+  { label: 'Türkçe', value: '30' },
+  { label: 'Íslenska', value: '40' },
+  { label: 'čeština', value: '31' },
+  { label: 'Ελληνικά', value: '26' },
+  { label: 'България', value: '12' },
+  { label: 'Русский', value: '10' },
+  { label: 'Українська', value: '44' },
+  { label: 'српски', value: '29' },
+  { label: 'עברית', value: '15' },
+  { label: 'العربية', value: '16' },
+  { label: 'فارسی', value: '25' },
+  { label: 'देवनागरी', value: '39' },
+  { label: 'हिंदी', value: '23' },
+  { label: 'ภาษาไทย', value: '38' },
+  { label: '中文', value: '5' },
+  { label: '日本語', value: '6' },
+  { label: '한국어', value: '36' },
+];
+
+const LANGUAGE_ID_TO_NAME: Record<string, string> = Object.fromEntries(
+  LANGUAGE_OPTIONS.map(option => [option.value, option.label]),
+);
+
+const AUTHOR_PAGE_SIZE = 25;
+
+const SEARCH_SORT_MAP: Record<string, string> = {
+  '1': 'dateupdate',
+  '2': 'datepublish',
+  '3': 'reviews',
+  '4': 'favs',
+  '5': 'follows',
+};
+
+const SEARCH_LENGTH_MAP: Record<string, string> = {
+  '11': '1',
+  '51': '2',
+  '1': '3',
+  '5': '4',
+  '10': '5',
+  '20': '6',
+  '40': '7',
+  '60': '8',
+  '100': '9',
+};
+
+const TIME_RANGE_DAYS: Record<string, number> = {
+  '1': 1,
+  '2': 7,
+  '3': 30,
+  '4': 180,
+  '5': 365,
+  '11': 1,
+  '12': 7,
+  '13': 30,
+  '14': 180,
+  '15': 365,
+};
+
+const ALL_FANDOMS_OPTION = {
+  label: 'All fandoms (Browse: Harry Potter)',
+  value: '',
+};
 
 const SECTIONS: [string, string][] = [
   ['anime', 'Anime/Manga'],
@@ -170,6 +264,37 @@ type ParseNovelOptions = {
 
 type LibraryUpdateCheckOptions = {
   readonly onProgress?: (statusText: string) => void;
+};
+
+type SearchNovelsOptions<Q extends Filters> = {
+  readonly filters?: FilterToValues<Q>;
+  readonly novelPath?: string;
+};
+
+type CachedStoryAuthor = {
+  readonly id: string;
+  readonly name: string;
+};
+
+type AuthorStoryEntry = {
+  readonly item: Plugin.NovelItem;
+  readonly rating?: string;
+  readonly language?: string;
+  readonly genres: readonly string[];
+  readonly words?: number;
+  readonly reviews?: number;
+  readonly favs?: number;
+  readonly follows?: number;
+  readonly updatedAt?: number;
+  readonly publishedAt?: number;
+  readonly complete: boolean;
+  readonly fandom?: string;
+  readonly isCrossover: boolean;
+};
+
+type SearchPageResult = {
+  readonly novels: Plugin.NovelItem[];
+  readonly hasNext: boolean;
 };
 
 type PageTicket = { priority: Plugin.RequestPriority };
@@ -335,6 +460,7 @@ type FetchViaWebview = (
 
 /** Fields of the gray metadata line under a story ("Rated: T - English - ... - Words: 1,234 - ..."). */
 type StoryMeta = {
+  fandom?: string;
   rating?: string;
   language?: string;
   genres: string[];
@@ -347,7 +473,9 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
   name = 'FanFiction.Net';
   icon = 'src/en/fanfictionnet/icon.png';
   site = 'https://www.fanfiction.net';
-  version = '1.12.2';
+  version = '1.13.0';
+  supportsSearchFilters = true;
+  supportsAuthorSearch = true;
   imageRequestInit: Plugin.ImageRequestInit = {
     headers: {
       'Referer': 'https://www.fanfiction.net/',
@@ -383,9 +511,20 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     fandom: {
       type: FilterTypes.Picker,
       label: 'Fandom (refreshes after Filter)',
-      value: 'book/Harry-Potter',
+      value: '',
       // Like the official app: the biggest fandoms of all sections, by story count.
-      options: topFandomOptions(),
+      options: [ALL_FANDOMS_OPTION, ...topFandomOptions()],
+    },
+    searchMatch: {
+      type: FilterTypes.Picker,
+      label: 'Search in (Search only)',
+      value: 'any',
+      options: [
+        { label: 'Title & summary', value: 'any' },
+        { label: 'Title only', value: 'title' },
+        { label: 'Summary only', value: 'summary' },
+        { label: 'Writer name', value: 'writer' },
+      ],
     },
     crossover: {
       type: FilterTypes.Picker,
@@ -411,8 +550,9 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     sort: {
       type: FilterTypes.Picker,
       label: 'Sort by',
-      value: '1',
+      value: '0',
       options: [
+        { label: 'Default (Relevance / Update date)', value: '0' },
         { label: 'Update date', value: '1' },
         { label: 'Publish date', value: '2' },
         { label: 'Reviews', value: '3' },
@@ -459,11 +599,11 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     rating: {
       type: FilterTypes.Picker,
       label: 'Rating',
-      value: '103',
+      value: '10',
       options: [
+        { label: 'All', value: '10' },
         { label: 'K to T', value: '103' },
         { label: 'K to K+', value: '102' },
-        { label: 'All', value: '10' },
         { label: 'K', value: '1' },
         { label: 'K+', value: '2' },
         { label: 'T', value: '3' },
@@ -474,52 +614,7 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
       type: FilterTypes.Picker,
       label: 'Language',
       value: '0',
-      options: [
-        { label: 'All', value: '0' },
-        { label: 'Afrikaans', value: '45' },
-        { label: 'Bahasa Indonesia', value: '32' },
-        { label: 'Bahasa Melayu', value: '42' },
-        { label: 'Català', value: '34' },
-        { label: 'Dansk', value: '19' },
-        { label: 'Deutsch', value: '4' },
-        { label: 'Eesti', value: '41' },
-        { label: 'English', value: '1' },
-        { label: 'Español', value: '2' },
-        { label: 'Esperanto', value: '22' },
-        { label: 'Filipino', value: '21' },
-        { label: 'Français', value: '3' },
-        { label: 'Hrvatski jezik', value: '33' },
-        { label: 'Italiano', value: '11' },
-        { label: 'Język polski', value: '13' },
-        { label: 'LINGUA LATINA', value: '35' },
-        { label: 'Magyar', value: '14' },
-        { label: 'Nederlands', value: '7' },
-        { label: 'Norsk', value: '18' },
-        { label: 'Português', value: '8' },
-        { label: 'Română', value: '27' },
-        { label: 'Shqip', value: '28' },
-        { label: 'Slovenčina', value: '43' },
-        { label: 'Suomi', value: '20' },
-        { label: 'Svenska', value: '17' },
-        { label: 'Tiếng Việt', value: '37' },
-        { label: 'Türkçe', value: '30' },
-        { label: 'Íslenska', value: '40' },
-        { label: 'čeština', value: '31' },
-        { label: 'Ελληνικά', value: '26' },
-        { label: 'България', value: '12' },
-        { label: 'Русский', value: '10' },
-        { label: 'Українська', value: '44' },
-        { label: 'српски', value: '29' },
-        { label: 'עברית', value: '15' },
-        { label: 'العربية', value: '16' },
-        { label: 'فارسی', value: '25' },
-        { label: 'देवनागरी', value: '39' },
-        { label: 'हिंदी', value: '23' },
-        { label: 'ภาษาไทย', value: '38' },
-        { label: '中文', value: '5' },
-        { label: '日本語', value: '6' },
-        { label: '한국어', value: '36' },
-      ],
+      options: [{ label: 'All', value: '0' }, ...LANGUAGE_OPTIONS],
     },
     length: {
       type: FilterTypes.Picker,
@@ -1018,6 +1113,31 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     return href?.match(/\/s\/(\d+)/)?.[1];
   }
 
+  /** Author id from a link such as /u/42/Author-Name/. */
+  private authorIdFromHref(href: string | undefined): string | undefined {
+    return href?.match(/\/u\/(\d+)(?:\/|$)/)?.[1];
+  }
+
+  private cacheAuthorLink(
+    authorName: string | undefined,
+    authorId: string | undefined,
+    storyId?: string,
+  ) {
+    if (!authorId || !/^\d+$/.test(authorId)) return;
+    const trimmed = authorName?.trim() || '';
+    const expires = Date.now() + BASELINE_TTL_MS;
+    if (trimmed) {
+      storage.set(`author-id:${trimmed.toLowerCase()}`, authorId, expires);
+    }
+    if (storyId) {
+      storage.set<CachedStoryAuthor>(
+        `story-author:${storyId}`,
+        { id: authorId, name: trimmed },
+        expires,
+      );
+    }
+  }
+
   private absoluteCover(src: string | undefined, size: number): string {
     // Stories without a cover show a placeholder from /static/images/.
     if (!src || src.includes('/static/')) return defaultCover;
@@ -1039,7 +1159,13 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
       .map(part => part.trim())
       .filter(Boolean);
 
-    for (const part of parts) {
+    const ratedIndex = parts.findIndex(part => /^Rated:/i.test(part));
+    if (ratedIndex > 0) {
+      meta.fandom = parts.slice(0, ratedIndex).join(' - ');
+    }
+    const metaParts = ratedIndex > 0 ? parts.slice(ratedIndex) : parts;
+
+    for (const part of metaParts) {
       const colon = part.indexOf(':');
       if (colon > 0) {
         const key = part.slice(0, colon).trim();
@@ -1047,6 +1173,8 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
         if (key === 'Rated') meta.rating = value.replace(/^Fiction\s+/, '');
         else if (key === 'Status') meta.complete = value === 'Complete';
         else meta.fields[key] = value;
+      } else if (part === 'Complete') {
+        meta.complete = true;
       } else if (!meta.language) {
         meta.language = part;
       } else if (meta.genres.length === 0) {
@@ -1063,9 +1191,16 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
   private parseList($: CheerioAPI): Plugin.NovelItem[] {
     const novels: Plugin.NovelItem[] = [];
     $('div.z-list').each((_, element) => {
-      const link = $(element).find('a.stitle').first();
+      const row = $(element);
+      const link = row.find('a.stitle').first();
       const id = this.storyId(link.attr('href'));
       if (!id) return;
+      const authorLink = row.find('a[href*="/u/"]').first();
+      this.cacheAuthorLink(
+        authorLink.text(),
+        this.authorIdFromHref(authorLink.attr('href')),
+        id,
+      );
       const image = link.find('img.cimage');
       novels.push({
         name: link.text().trim() || 'Untitled',
@@ -1078,9 +1213,16 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     });
     if (novels.length) return novels;
     $('div.bs').each((_, element) => {
-      const link = $(element).find('a[href*="/s/"]').first();
+      const row = $(element);
+      const link = row.find('a[href*="/s/"]').first();
       const id = this.storyId(link.attr('href'));
       if (!id) return;
+      const authorLink = row.find('a[href*="/u/"]').first();
+      this.cacheAuthorLink(
+        authorLink.text(),
+        this.authorIdFromHref(authorLink.attr('href')),
+        id,
+      );
       novels.push({
         name: link.text().trim() || 'Untitled',
         path: `s/${id}/`,
@@ -1207,7 +1349,11 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     this.pruned = true;
     try {
       for (const key of storage.getAllKeys()) {
-        if (!/^(browse|list|search|novel|novel-baseline|novel-delta|chapter):/.test(key))
+        if (
+          !/^(browse|list|search|author|author-id|story-author|novel|novel-baseline|novel-delta|chapter):/.test(
+            key,
+          )
+        )
           continue;
         const entry = storage.get(key, true) as
           { expires?: number } | undefined;
@@ -1277,19 +1423,26 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
         : fandoms.slice(0, TOP_LIMIT);
 
     const pickedEntry = fandoms.find(entry => entry.p === picked);
+    const keepAllFandoms = !emptyLabel && !query && picked === '';
     const chosen =
       pickedEntry && (!query || matches.includes(pickedEntry))
         ? pickedEntry
-        : matches[0];
+        : keepAllFandoms && section === 'all'
+          ? undefined
+          : matches[0];
     const shown =
       chosen && !matches.includes(chosen) ? [chosen, ...matches] : matches;
     const withSection = Boolean(query) || section === 'all';
-    picker.options = shown.length
+    const baseOptions = shown.length
       ? shown.map(entry => ({
           label: this.label(entry, withSection),
           value: entry.p,
         }))
       : [{ label: emptyLabel || `No fandom matches "${query}"`, value: '' }];
+    picker.options =
+      !emptyLabel && shown.length
+        ? [ALL_FANDOMS_OPTION, ...baseOptions]
+        : baseOptions;
     if (query && !matches.length)
       throw new Error(`No fandom matches "${query}".`);
     return chosen?.p;
@@ -1551,7 +1704,8 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     return start + 2 * 24 * 60 * 60 * 1000;
   }
 
-  private listingUpdateUpperBound(text: string): number | undefined {
+  private listingUpdateUpperBound(text?: string): number | undefined {
+    if (!text) return;
     const trimmed = text.trim();
     if (!trimmed) return;
 
@@ -1788,6 +1942,15 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
           path: storyPath,
           cover: this.absoluteCover(link.find('img').first().attr('src'), 180),
         });
+        const rowContainer = link.closest('tr, div.bs, div.z-list, li');
+        if (rowContainer.length) {
+          const authorLink = rowContainer.find('a[href*="/u/"]').first();
+          this.cacheAuthorLink(
+            authorLink.text(),
+            this.authorIdFromHref(authorLink.attr('href')),
+            id,
+          );
+        }
         let date: number | undefined;
         if (updatedColumn >= 0) {
           date = this.listingUpdateUpperBound(
@@ -1928,14 +2091,21 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
       .map(id)
       .filter(c => c !== '0');
 
+    const sortValue = value('sort');
+    const archiveSort = showLatestNovels
+      ? '1'
+      : sortValue && sortValue !== '0'
+        ? sortValue
+        : '1';
+
     // Same parameters and order as the site's own filter form.
     const params: [string, string][] = [
-      ['srt', showLatestNovels ? '1' : value('sort') || '1'],
+      ['srt', archiveSort],
       ['g1', value('genre1') || '0'],
       ['g2', value('genre2') || '0'],
       ['_g1', value('excludeGenre') || '0'],
       ['lan', value('language') || '0'],
-      ['r', value('rating') || '103'],
+      ['r', value('rating') || '10'],
       ['len', value('length') || '0'],
       ['t', value('timeRange') || '0'],
       ['s', value('status') || '0'],
@@ -1966,16 +2136,519 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     return page.novels;
   }
 
+  private readonly searchPageHasNext = new Map<string, boolean>();
+
+  private parseCount(value?: string): number | undefined {
+    if (!value) return undefined;
+    const numeric = Number(value.replace(/,/g, '').trim());
+    return Number.isFinite(numeric) ? numeric : undefined;
+  }
+
+  private parseAuthorQuery(
+    searchTerm: string,
+    searchMatch?: string,
+  ): { readonly authorId?: string; readonly authorName?: string } | undefined {
+    const trimmed = searchTerm.trim();
+    if (!trimmed) return undefined;
+
+    const urlMatch = trimmed.match(
+      /^(?:https?:\/\/(?:www|m)\.fanfiction\.net)?\/u\/(\d+)(?:\/([^/?#]*))?/i,
+    );
+    if (urlMatch) {
+      let decodedSlug: string | undefined;
+      if (urlMatch[2]) {
+        try {
+          decodedSlug = decodeURIComponent(urlMatch[2]).replace(/-/g, ' ');
+        } catch {
+          decodedSlug = urlMatch[2].replace(/-/g, ' ');
+        }
+      }
+      return {
+        authorId: urlMatch[1],
+        authorName: decodedSlug,
+      };
+    }
+
+    const prefixMatch = trimmed.match(/^author:\s*(.+)$/i);
+    if (prefixMatch) {
+      const body = prefixMatch[1].trim();
+      if (!body) return undefined;
+      const idMatch = body.match(/^(\d+)(?::\s*(.*))?$/);
+      if (idMatch) {
+        return {
+          authorId: idMatch[1],
+          authorName: idMatch[2]?.trim() || undefined,
+        };
+      }
+      return { authorName: body };
+    }
+
+    if (searchMatch === 'writer') {
+      return { authorName: trimmed };
+    }
+
+    return undefined;
+  }
+
+  private async resolveAuthorId(
+    query: { readonly authorId?: string; readonly authorName?: string },
+    novelPath?: string,
+  ): Promise<string | undefined> {
+    if (query.authorId) return query.authorId;
+
+    const nameKey = query.authorName?.trim().toLowerCase();
+    const hintStoryId = novelPath ? this.storyId('/' + novelPath) : undefined;
+
+    if (hintStoryId) {
+      const cached = storage.get<CachedStoryAuthor>(
+        `story-author:${hintStoryId}`,
+      );
+      if (
+        cached?.id &&
+        (!nameKey || !cached.name || cached.name.toLowerCase() === nameKey)
+      ) {
+        return cached.id;
+      }
+    }
+
+    if (nameKey) {
+      const cachedId = storage.get<string>(`author-id:${nameKey}`);
+      if (cachedId) return cachedId;
+    }
+
+    if (hintStoryId) {
+      try {
+        await this.parseNovel(`s/${hintStoryId}/`, 'interactive');
+      } catch (error) {
+        if (this.isSourceUpdatePaused(error)) throw error;
+      }
+      const cached = storage.get<CachedStoryAuthor>(
+        `story-author:${hintStoryId}`,
+      );
+      if (
+        cached?.id &&
+        (!nameKey || !cached.name || cached.name.toLowerCase() === nameKey)
+      ) {
+        return cached.id;
+      }
+    }
+
+    const authorName = query.authorName?.trim();
+    if (!authorName) return undefined;
+
+    const url =
+      `${this.site}/search/?keywords=${encodeURIComponent(authorName)}` +
+      `&ready=1&type=writer&ppage=1`;
+    const candidates = await this.cachedBrowse(
+      `search:writer:${url}`,
+      async () => {
+        const $ = await this.getPage(url, '#content_wrapper_inner, #content');
+        const found: { id: string; name: string }[] = [];
+        const seen = new Set<string>();
+        $('a[href*="/u/"]').each((_, element) => {
+          const link = $(element);
+          if (link.closest('#top, #name_login, header, nav').length) return;
+          const id = this.authorIdFromHref(link.attr('href'));
+          const name = link.text().trim();
+          if (!id || !name || seen.has(id)) return;
+          seen.add(id);
+          found.push({ id, name });
+        });
+        return found;
+      },
+    );
+
+    if (!candidates.length) return undefined;
+
+    const normalizedQuery = normalize(authorName);
+    const exact = candidates.find(
+      c => c.name.toLowerCase() === authorName.toLowerCase(),
+    );
+    const normalizedMatch = candidates.find(
+      c => normalize(c.name) === normalizedQuery,
+    );
+    const matched = exact ?? normalizedMatch ?? candidates[0];
+    this.cacheAuthorLink(matched.name, matched.id);
+    if (nameKey && matched.name.toLowerCase() !== nameKey) {
+      this.cacheAuthorLink(authorName, matched.id);
+    }
+    return matched.id;
+  }
+
+  private parseAuthorStories($: CheerioAPI): AuthorStoryEntry[] {
+    const entries: AuthorStoryEntry[] = [];
+    const seenIds = new Set<string>();
+
+    const desktopRows = $('#st_inside div.z-list.mystories').length
+      ? $('#st_inside div.z-list.mystories')
+      : $('div.z-list.mystories');
+
+    desktopRows.each((_, element) => {
+      const row = $(element);
+      const link = row.find('a.stitle').first();
+      const id = this.storyId(link.attr('href')) || row.attr('data-storyid');
+      if (!id || seenIds.has(id)) return;
+      seenIds.add(id);
+
+      const image = link.find('img.cimage');
+      const metaText = row.find('div.z-padtop2.xgray').first().text();
+      const meta = this.parseMeta(metaText);
+      const xutimes = row
+        .find('span[data-xutime]')
+        .toArray()
+        .map(el => Number($(el).attr('data-xutime')))
+        .filter(n => Number.isFinite(n) && n > 0);
+
+      const dataDateUpdate = Number(row.attr('data-dateupdate'));
+      const dataDateSubmit = Number(row.attr('data-datesubmit'));
+      const updatedAt =
+        Number.isFinite(dataDateUpdate) && dataDateUpdate > 0
+          ? dataDateUpdate * 1000
+          : xutimes.length >= 2
+            ? xutimes[0] * 1000
+            : xutimes.length === 1 && /Updated:/i.test(metaText)
+              ? xutimes[0] * 1000
+              : this.listingUpdateUpperBound(meta.fields['Updated']);
+      const publishedAt =
+        Number.isFinite(dataDateSubmit) && dataDateSubmit > 0
+          ? dataDateSubmit * 1000
+          : xutimes.length >= 2
+            ? xutimes[1] * 1000
+            : xutimes.length === 1
+              ? xutimes[0] * 1000
+              : this.listingUpdateUpperBound(meta.fields['Published']);
+
+      const dataWords = this.parseCount(row.attr('data-wordcount'));
+      const dataReviews = this.parseCount(row.attr('data-reviews'));
+      const dataStatusId = row.attr('data-statusid');
+      const fandom = (row.attr('data-category') || meta.fandom || '').trim();
+      const isCrossover =
+        /Crossover/i.test(fandom) ||
+        /\s&\s/.test(fandom) ||
+        /\s\+\s/.test(fandom);
+
+      entries.push({
+        item: {
+          name:
+            link.text().trim() || row.attr('data-title')?.trim() || 'Untitled',
+          path: `s/${id}/`,
+          cover: this.absoluteCover(
+            image.attr('data-original') || image.attr('src'),
+            180,
+          ),
+        },
+        rating: meta.rating,
+        language: meta.language,
+        genres: meta.genres,
+        words: dataWords ?? this.parseCount(meta.fields['Words']),
+        reviews: dataReviews ?? this.parseCount(meta.fields['Reviews']),
+        favs: this.parseCount(meta.fields['Favs']),
+        follows: this.parseCount(meta.fields['Follows']),
+        updatedAt,
+        publishedAt,
+        complete: meta.complete || dataStatusId === '2',
+        fandom: fandom || undefined,
+        isCrossover,
+      });
+    });
+
+    if (entries.length) return entries;
+
+    // Mobile fallback: collect story items before any Favorite Stories section.
+    let inFavorites = false;
+    $('#content')
+      .find('div.bs, div.tcat, b, h2, h3, h4')
+      .each((_, element) => {
+        const node = $(element);
+        if (!node.is('div.bs')) {
+          const text = node.text().trim();
+          if (/^Favorite Stories\b/i.test(text)) inFavorites = true;
+          else if (/^(?:My )?Stories\b/i.test(text)) inFavorites = false;
+          return;
+        }
+        if (inFavorites) return;
+        const link = node.find('a[href*="/s/"]').first();
+        const id = this.storyId(link.attr('href'));
+        if (!id || seenIds.has(id)) return;
+        seenIds.add(id);
+        const meta = this.parseMeta(node.text());
+        entries.push({
+          item: {
+            name: link.text().trim() || 'Untitled',
+            path: `s/${id}/`,
+            cover: defaultCover,
+          },
+          rating: meta.rating,
+          language: meta.language,
+          genres: meta.genres,
+          words: this.parseCount(meta.fields['Words']),
+          reviews: this.parseCount(meta.fields['Reviews']),
+          favs: this.parseCount(meta.fields['Favs']),
+          follows: this.parseCount(meta.fields['Follows']),
+          updatedAt: this.listingUpdateUpperBound(meta.fields['Updated']),
+          publishedAt: this.listingUpdateUpperBound(meta.fields['Published']),
+          complete: meta.complete,
+          fandom: meta.fandom,
+          isCrossover: Boolean(
+            meta.fandom &&
+              (/Crossover/i.test(meta.fandom) ||
+                /\s&\s/.test(meta.fandom) ||
+                /\s\+\s/.test(meta.fandom)),
+          ),
+        });
+      });
+
+    return entries;
+  }
+
+  private matchesRating(rating: string | undefined, filterValue: string): boolean {
+    if (!filterValue || filterValue === '10') return true;
+    if (!rating) return true;
+    const r = rating.toUpperCase();
+    if (filterValue === '103') return r === 'K' || r === 'K+' || r === 'T';
+    if (filterValue === '102') return r === 'K' || r === 'K+';
+    if (filterValue === '1') return r === 'K';
+    if (filterValue === '2') return r === 'K+';
+    if (filterValue === '3') return r === 'T';
+    if (filterValue === '4') return r === 'M';
+    return true;
+  }
+
+  private matchesLength(words: number | undefined, filterValue: string): boolean {
+    if (!filterValue || filterValue === '0' || words === undefined) return true;
+    if (filterValue === '11') return words < 1000;
+    if (filterValue === '51') return words < 5000;
+    const minThousands = Number(filterValue);
+    if (Number.isFinite(minThousands) && minThousands > 0) {
+      return words >= minThousands * 1000;
+    }
+    return true;
+  }
+
+  private filterAndSortAuthorStories(
+    entries: readonly AuthorStoryEntry[],
+    filters?: FilterToValues<typeof this.filters>,
+  ): AuthorStoryEntry[] {
+    if (!filters) return [...entries];
+
+    const rating = filters.rating?.value || '10';
+    const languageId = filters.language?.value || '0';
+    const languageName =
+      languageId !== '0' ? LANGUAGE_ID_TO_NAME[languageId]?.toLowerCase() : undefined;
+    const genre1 =
+      filters.genre1?.value && filters.genre1.value !== '0'
+        ? GENRE_ID_TO_NAME[filters.genre1.value]
+        : undefined;
+    const genre2 =
+      filters.genre2?.value && filters.genre2.value !== '0'
+        ? GENRE_ID_TO_NAME[filters.genre2.value]
+        : undefined;
+    const excludeGenre =
+      filters.excludeGenre?.value && filters.excludeGenre.value !== '0'
+        ? GENRE_ID_TO_NAME[filters.excludeGenre.value]
+        : undefined;
+    const status = filters.status?.value || '0';
+    const length = filters.length?.value || '0';
+    const crossover = filters.crossover?.value || 'none';
+    const timeRange = filters.timeRange?.value || '0';
+    const findFandom = filters.findFandom?.value?.trim() || '';
+    const pickedFandom = filters.fandom?.value || '';
+    const fandomQuery = findFandom
+      ? normalize(findFandom)
+      : pickedFandom
+        ? normalize(pickedFandom.split('/').slice(1).join(' ').replace(/-/g, ' '))
+        : '';
+
+    const now = Date.now();
+    const maxAgeDays = TIME_RANGE_DAYS[timeRange];
+    const cutoffMs =
+      maxAgeDays !== undefined ? now - maxAgeDays * 24 * 60 * 60 * 1000 : undefined;
+    const usePublishedForTime = Number(timeRange) >= 11;
+
+    const filtered = entries.filter(entry => {
+      if (!this.matchesRating(entry.rating, rating)) return false;
+      if (
+        languageName &&
+        entry.language &&
+        entry.language.toLowerCase() !== languageName
+      ) {
+        return false;
+      }
+      if (genre1 && !entry.genres.includes(genre1)) return false;
+      if (genre2 && !entry.genres.includes(genre2)) return false;
+      if (excludeGenre && entry.genres.includes(excludeGenre)) return false;
+      if (status === '1' && entry.complete) return false;
+      if (status === '2' && !entry.complete) return false;
+      if (!this.matchesLength(entry.words, length)) return false;
+      if (
+        (crossover === 'any' || crossover === 'with') &&
+        !entry.isCrossover
+      ) {
+        return false;
+      }
+      if (fandomQuery && entry.fandom) {
+        if (!normalize(entry.fandom).includes(fandomQuery)) return false;
+      }
+      if (cutoffMs !== undefined) {
+        const ts = usePublishedForTime
+          ? entry.publishedAt
+          : (entry.updatedAt ?? entry.publishedAt);
+        if (ts !== undefined && ts < cutoffMs) return false;
+      }
+      return true;
+    });
+
+    const sort = filters.sort?.value || '0';
+    if (sort === '0') return filtered;
+
+    const metric = (entry: AuthorStoryEntry): number => {
+      if (sort === '1') return entry.updatedAt ?? entry.publishedAt ?? 0;
+      if (sort === '2') return entry.publishedAt ?? entry.updatedAt ?? 0;
+      if (sort === '3') return entry.reviews ?? 0;
+      if (sort === '4') return entry.favs ?? 0;
+      if (sort === '5') return entry.follows ?? 0;
+      return 0;
+    };
+
+    return filtered
+      .map((entry, index) => ({ entry, index }))
+      .sort((a, b) => metric(b.entry) - metric(a.entry) || a.index - b.index)
+      .map(x => x.entry);
+  }
+
+  private async browseAuthorStories(
+    query: { readonly authorId?: string; readonly authorName?: string },
+    pageNo: number,
+    options?: SearchNovelsOptions<typeof this.filters>,
+  ): Promise<Plugin.NovelItem[]> {
+    const authorId = await this.resolveAuthorId(query, options?.novelPath);
+    if (!authorId) return [];
+
+    const url = `${this.site}/u/${authorId}/`;
+    const entries = await this.cachedBrowse(`author:${url}`, async () => {
+      const $ = await this.getPage(url, '#st_inside, #bio, #content');
+      const profileName =
+        $('#content_wrapper_inner span[style*="font-weight:bold"]')
+          .first()
+          .text()
+          .trim() || query.authorName;
+      if (profileName) this.cacheAuthorLink(profileName, authorId);
+      return this.parseAuthorStories($);
+    });
+
+    const matched = this.filterAndSortAuthorStories(entries, options?.filters);
+    const start = (Math.max(1, pageNo) - 1) * AUTHOR_PAGE_SIZE;
+    return matched.slice(start, start + AUTHOR_PAGE_SIZE).map(e => e.item);
+  }
+
+  private hasNextSearchPage($: CheerioAPI, pageNo: number, count: number): boolean {
+    if (count === 0) return false;
+    let sawPagination = false;
+    let hasHigherPage = false;
+    $('a[href]').each((_, element) => {
+      const href = $(element).attr('href') ?? '';
+      if (!/\/search\/|\b(?:ppage|p|page)=/i.test(href)) return;
+      const match = href.match(/(?:[?&])(?:ppage|p|page)=(\d+)(?:&|#|$)/i);
+      if (!match) return;
+      sawPagination = true;
+      if (Number(match[1]) > pageNo) hasHigherPage = true;
+    });
+    if (hasHigherPage) return true;
+    if (sawPagination) return false;
+    return count >= 20;
+  }
+
   async searchNovels(
     searchTerm: string,
     pageNo: number,
+    options?: SearchNovelsOptions<typeof this.filters>,
   ): Promise<Plugin.NovelItem[]> {
-    const url =
-      `${this.site}/search/?keywords=${encodeURIComponent(searchTerm)}` +
-      `&ready=1&type=story&ppage=${pageNo}`;
-    return this.cachedBrowse(`search:${url}`, async () =>
-      this.parseList(await this.getPage(url, 'div.z-list')),
+    const filters = options?.filters;
+    const authorQuery = this.parseAuthorQuery(
+      searchTerm,
+      filters?.searchMatch?.value,
     );
+    if (authorQuery) {
+      return this.browseAuthorStories(authorQuery, pageNo, options);
+    }
+
+    const term = searchTerm.trim();
+    if (!term) return [];
+
+    const params: [string, string][] = [
+      ['keywords', term],
+      ['ready', '1'],
+      ['type', 'story'],
+      ['censorid', filters?.rating?.value || '10'],
+    ];
+
+    if (filters) {
+      const searchMatch = filters.searchMatch?.value;
+      if (searchMatch === 'title' || searchMatch === 'summary') {
+        params.push(['match', searchMatch]);
+      }
+      const crossover = filters.crossover?.value;
+      if (crossover === 'any' || crossover === 'with') {
+        params.push(['formatid', '2']);
+      }
+      const sortMapped = SEARCH_SORT_MAP[filters.sort?.value || '0'];
+      if (sortMapped) params.push(['sort', sortMapped]);
+      const genre1 = filters.genre1?.value;
+      if (genre1 && genre1 !== '0') params.push(['genreid1', genre1]);
+      const genre2 = filters.genre2?.value;
+      if (genre2 && genre2 !== '0') params.push(['genreid2', genre2]);
+      const language = filters.language?.value;
+      if (language && language !== '0') params.push(['languageid', language]);
+      const status = filters.status?.value;
+      if (status && status !== '0') params.push(['statusid', status]);
+      const wordsMapped = SEARCH_LENGTH_MAP[filters.length?.value || '0'];
+      if (wordsMapped) params.push(['words', wordsMapped]);
+      const timeRange = filters.timeRange?.value;
+      if (timeRange && timeRange !== '0') {
+        const normalizedDate =
+          Number(timeRange) >= 11
+            ? String(Number(timeRange) - 10)
+            : timeRange;
+        params.push(['date', normalizedDate]);
+      }
+
+      const findFandom = filters.findFandom?.value?.trim() || '';
+      const pickedFandom = filters.fandom?.value || '';
+      const section = filters.section?.value || 'all';
+      if (findFandom || pickedFandom) {
+        const resolvedFandom = await this.resolveFandom(
+          section,
+          findFandom,
+          pickedFandom,
+          this.filters.fandom,
+        );
+        if (resolvedFandom) {
+          params.push(['categoryid', await this.fandomId(resolvedFandom)]);
+        }
+      }
+    }
+
+    const baseQuery = params
+      .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+      .join('&');
+    if (pageNo > 1 && this.searchPageHasNext.get(`${baseQuery}#${pageNo - 1}`) === false) {
+      return [];
+    }
+
+    const url = `${this.site}/search/?${baseQuery}&ppage=${pageNo}`;
+    const result = await this.cachedBrowse<SearchPageResult>(
+      `search:v2:${url}`,
+      async () => {
+        const $ = await this.getPage(url, 'div.z-list, #content');
+        const novels = this.parseList($);
+        return {
+          novels,
+          hasNext: this.hasNextSearchPage($, pageNo, novels.length),
+        };
+      },
+    );
+    this.searchPageHasNext.set(`${baseQuery}#${pageNo}`, result.hasNext);
+    return result.novels;
   }
 
   private lastParseNovelAt = 0;
@@ -2542,8 +3215,13 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
     const header = content.find('div[align="center"]').first();
     const title = header.find('b').first().text().trim();
     if (!title) throw new Error('Story not found. It may have been deleted.');
-    const author =
-      header.find('a[href^="/u/"]').first().text().trim() || undefined;
+    const authorLink = header.find('a[href^="/u/"]').first();
+    const author = authorLink.text().trim() || undefined;
+    this.cacheAuthorLink(
+      author,
+      this.authorIdFromHref(authorLink.attr('href')),
+      id,
+    );
     const fandoms = content
       .children('a[href]')
       .map((_, a) => $(a).text().trim())
@@ -2594,10 +3272,18 @@ class FanFictionNetPlugin implements Plugin.PluginBase {
       .slice(-1)
       .flatMap(text => text.replace(/ Crossover$/, '').split(' + '));
 
+    const authorLink = profile.find('a[href^="/u/"]').first();
+    const author = authorLink.text().trim() || undefined;
+    this.cacheAuthorLink(
+      author,
+      this.authorIdFromHref(authorLink.attr('href')),
+      id,
+    );
+
     const novel: Plugin.SourceNovel = {
       path: `s/${id}/`,
       name: profile.find('b.xcontrast_txt').first().text().trim() || 'Untitled',
-      author: profile.find('a[href^="/u/"]').first().text().trim() || undefined,
+      author,
       summary:
         profile.find('div.xcontrast_txt').first().text().trim() || undefined,
       cover: this.absoluteCover(
